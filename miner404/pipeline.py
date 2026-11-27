@@ -55,6 +55,8 @@ TEXT_READ_ID = 9985  # the text read-out before the drafts
 CHECK_ID = 9950
 CRITIQUE_ID = 9400
 JUDGE_DRAW = 0.7
+TINY_EDIT = 0.03  # a child within 3% of the parent's length is a tiny edit
+SHRINK_EDIT = 0.10  # a child more than 10% shorter is a shrink
 GATE_MATCH_W = 1.0  # weight of the pixel photo-match lift in the gate (penalty points per match unit)
 GATE_T = 0.0  # with a photo-match, the child stays if gap + GATE_MATCH_W * lift >= -GATE_T
 CHECK_SEVERITY = 5
@@ -774,8 +776,10 @@ class Pipeline:
         if len(parent.shots) < 4 or len(child.shots) < 4:
             return False
         image = lambda b: {"type": "input_image", "image_url": data_url(b), "detail": "high"}
+        view, where = ((3, "the front, from slightly above"), (2, "the front, from slightly below"),
+                       (1, "slightly right of the front"))[index % 3]  # the second ask rotates over the views the first never reads
         asks = ((parent.shots[0], child.shots[0], "slightly left of the front", True),
-                (child.shots[3], parent.shots[3], "the front, from slightly above", False))  # the judge's above view, not right
+                (child.shots[view], parent.shots[view], where, False))
         calls = [Call(request_id + offset, SOL, prompts.JUDGE_SYSTEM, [
             {"type": "input_text", "text": "Reference image (target object):"}, self.target,
             {"type": "input_text", "text": "3D model 1:"}, image(first),
@@ -798,7 +802,14 @@ class Pipeline:
             kept = sum(gaps) / len(gaps) >= -JUDGE_DRAW  # no photo-match available: the plain rule
         else:
             lift = self._gate_match(child) - self._gate_match(parent)  # the free pixel photo-match score, no calls
-            kept = sum(gaps) / len(gaps) + GATE_MATCH_W * lift >= -GATE_T
+            score = sum(gaps) / len(gaps) + GATE_MATCH_W * lift
+            ratio = len(child.raw) / max(1, len(parent.raw))
+            if ratio < 1 - SHRINK_EDIT:
+                kept = score >= 1.0  # a child that drops much of the module must be clearly better
+            elif abs(ratio - 1) <= TINY_EDIT:
+                kept = score >= -JUDGE_DRAW  # tiny edits the gate cannot see: keep unless clearly worse
+            else:
+                kept = score >= -GATE_T
         self.gate_notes = gate_notes(notes, kept)
         return kept
 
